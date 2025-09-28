@@ -102,7 +102,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['addToDetails'])) {
 
             $entry_date = !empty($row['entry_date']) ? date("Y-m-d", strtotime($row['entry_date'])) : date("Y-m-d");
 
-            // FIXED: Correct number of placeholders & binding types
             $stmt = $conn->prepare("
                 INSERT INTO beneficiary_details
                 (beneficiary_id, last_name, first_name, middle_name, birth_date, sex, course, program, campus, amount, entry_date, image_file)
@@ -119,12 +118,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['addToDetails'])) {
                 $row['amount'],
                 $entry_date
             );
-
-            if (!$stmt->execute()) {
-                die("Insert Error: " . $stmt->error);
-            }
-
-            $stmt->close();   // ✅ only after execute
 
             if (!$stmt->execute()) {
                 die("Insert Error: " . $stmt->error);
@@ -197,7 +190,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
         SET last_name=?, first_name=?, middle_name=?, birth_date=?, sex=?, course=?, program=?, campus=?, amount=?, entry_date=?, image_file=?
         WHERE beneficiary_id=?
     ");
-    // FIXED: Correct parameter types (12 params total)
     $stmt2->bind_param(
         "ssssssssdssi",
         $last_name, $first_name, $middle_name, $birth_date, $sex,
@@ -223,7 +215,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
     <title>Beneficiaries Management</title>
     <style>
         *:not(h2) { font-size: 18px; }
-        body { font-family: Arial, sans-serif; margin: 0 auto; max-width: 900px; padding: 20px; }
+        body { font-family: Arial, sans-serif; max-width: 900px; padding: 20px; }
         input, select { padding: 6px; margin-top: 6px; width: 100%; box-sizing: border-box; }
         label { font-weight: bold; margin-top: 10px; display: block; }
         button { padding: 8px 12px; margin-top: 10px; }
@@ -277,7 +269,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
                     <div>
                         <label>Sex</label>
                         <select name="sex" required>
-                            <?php foreach (['Male','Female','Other'] as $s): ?>
+                            <?php foreach (['Male','Female'] as $s): ?>
                                 <option value="<?= $s ?>" <?= (isset($editData['sex']) && $editData['sex'] === $s) ? 'selected' : '' ?>><?= $s ?></option>
                             <?php endforeach; ?>
                         </select>
@@ -319,8 +311,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
     </div>
 </div>
 
+<input type="text" id="searchBar" placeholder="Search beneficiaries and details...">
+
+<div style="margin:15px 0; display:inline-block; gap:15px; flex-wrap:wrap;">
+  <select id="filterCampus">
+    <option value="">All Campuses</option>
+    <option value="ESSU Borongan">ESSU Borongan</option>
+    <option value="ESSU Maydolong">ESSU Maydolong</option>
+    <option value="ESSU Arteche">ESSU Arteche</option>
+    <option value="ESSU Can-avid">ESSU Can-avid</option>
+  </select>
+
+  <select id="filterProgram">
+    <option value="">All Programs</option>
+    <option value="SCHLR SMART">SCHLR SMART</option>
+    <option value="SCHLR TDP">SCHLR TDP</option>
+  </select>
+
+  <select id="filterSex">
+    <option value="">All Sex</option>
+    <option value="Male">Male</option>
+    <option value="Female">Female</option>
+  </select>
+</div>
+
+
 <h2>All Beneficiaries</h2>
-<table>
+<table id="benTable">
     <tr><th>ID</th><th>Full Name</th><th>Campus</th><th>Amount</th><th>Date</th><th>Actions</th></tr>
     <?php
     $res = $conn->query("SELECT * FROM beneficiaries");
@@ -343,7 +360,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
 </table>
 
 <h2>Beneficiary Details</h2>
-<table>
+<table id="detTable">
     <tr>
         <th>ID</th><th>Last Name</th><th>First Name</th><th>Middle Name</th>
         <th>Birth Date</th><th>Sex</th><th>Course</th><th>Program</th>
@@ -368,7 +385,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
         <td><?= !empty($row['entry_date']) ? date("Y-m-d", strtotime($row['entry_date'])) : '' ?></td>
         <td>
             <?php if (!empty($row['image_file'])): ?>
-                <img src="data:image/*;base64,<?= $row['image_file'] ?>" width="50" height="50" style="object-fit:cover;">
+                <img src="data:image/*;base64,<?= $row['image_file'] ?>" width="70" height="70" style="object-fit:cover;">
             <?php else: ?>
                 <img src="https://via.placeholder.com/50" alt="No Image">
             <?php endif; ?>
@@ -384,35 +401,128 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
 </table>
 
 <script>
-function openModal() { document.getElementById("editModal").classList.add("show"); }
-function closeModal() { document.getElementById("editModal").classList.remove("show"); }
+function closeModal(){ 
+  var m = document.getElementById("editModal");
+  if (m) m.classList.remove("show"); 
+}
 
-<?php if ($edit): ?>
-window.onload = () => {
-    openModal();
-    if (window.history.replaceState) {
-        const cleanUrl = window.location.protocol + "//" + window.location.host + window.location.pathname;
-        window.history.replaceState({}, document.title, cleanUrl);
-    }
-};
-<?php endif; ?>
-
-document.getElementById("editForm")?.addEventListener("submit", function(e) {
-    e.preventDefault();
-    let formData = new FormData(this);
-    fetch("", { method: "POST", body: formData })
-    .then(res => res.json())
-    .then(res => {
-        if (res.status === "success") {
-            closeModal();
-            alert("Record updated successfully!");
-            location.reload();
-        } else {
-            alert("Update failed: " + JSON.stringify(res));
+document.addEventListener('DOMContentLoaded', function() {
+  // Live search for both tables
+  var searchInput = document.getElementById("searchBar");
+  var tableIds = ["benTable", "detTable"];
+  if (searchInput) {
+    searchInput.addEventListener("input", function() {
+      var val = this.value.toLowerCase();
+      tableIds.forEach(function(id) {
+        var table = document.getElementById(id);
+        if (!table) return;
+        var rows = table.getElementsByTagName("tr");
+        for (var i = 1; i < rows.length; i++) {
+          var row = rows[i];
+          var text = (row.textContent || row.innerText || "").toLowerCase();
+          row.style.display = text.indexOf(val) !== -1 ? "" : "none";
         }
-    })
-    .catch(err => alert("Error: " + err));
+      });
+    });
+  }
+
+  // AJAX update
+  var editForm = document.getElementById("editForm");
+  if (editForm) {
+    editForm.addEventListener("submit", function(e) {
+      e.preventDefault();
+      var fd = new FormData(editForm);
+      fetch(window.location.href, { method: "POST", body: fd })
+        .then(function(res) { return res.json(); })
+        .then(function(data) {
+          if (data && data.status === "success") {
+            alert("Updated");
+            location.reload();
+          } else {
+            alert("Update failed");
+          }
+        })
+        .catch(function(err) {
+          console.error(err);
+          alert("Update request failed");
+        });
+    });
+  }
 });
 </script>
+
+
+
+
+<script>
+function closeModal(){ 
+  var m = document.getElementById("editModal");
+  if (m) m.classList.remove("show"); 
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+  var searchInput   = document.getElementById("searchBar");
+  var filterCampus  = document.getElementById("filterCampus");
+  var filterProgram = document.getElementById("filterProgram");
+  var filterSex     = document.getElementById("filterSex");
+  var tableIds      = ["benTable", "detTable"];
+
+  function applyFilters() {
+    var searchVal  = (searchInput.value || "").toLowerCase();
+    var campusVal  = (filterCampus.value || "").toLowerCase();
+    var programVal = (filterProgram.value || "").toLowerCase();
+    var sexVal     = (filterSex.value || "").toLowerCase();
+
+    tableIds.forEach(function(id) {
+      var table = document.getElementById(id);
+      if (!table) return;
+      var rows = table.getElementsByTagName("tr");
+
+      for (var i = 1; i < rows.length; i++) {
+        var row = rows[i];
+        var text = (row.textContent || row.innerText || "").toLowerCase();
+
+        // Check filters
+        var campusMatch  = campusVal === ""  || text.indexOf(campusVal)  !== -1;
+        var programMatch = programVal === "" || text.indexOf(programVal) !== -1;
+        var sexMatch     = sexVal === ""     || text.indexOf(sexVal)     !== -1;
+        var searchMatch  = searchVal === ""  || text.indexOf(searchVal)  !== -1;
+
+        row.style.display = (campusMatch && programMatch && sexMatch && searchMatch) ? "" : "none";
+      }
+    });
+  }
+
+  // Attach event listeners
+  [searchInput, filterCampus, filterProgram, filterSex].forEach(function(el) {
+    if (el) el.addEventListener("input", applyFilters);
+    if (el) el.addEventListener("change", applyFilters);
+  });
+
+  // AJAX update
+  var editForm = document.getElementById("editForm");
+  if (editForm) {
+    editForm.addEventListener("submit", function(e) {
+      e.preventDefault();
+      var fd = new FormData(editForm);
+      fetch(window.location.href, { method: "POST", body: fd })
+        .then(function(res) { return res.json(); })
+        .then(function(data) {
+          if (data && data.status === "success") {
+            alert("Updated");
+            location.reload();
+          } else {
+            alert("Update failed");
+          }
+        })
+        .catch(function(err) {
+          console.error(err);
+          alert("Update request failed");
+        });
+    });
+  }
+});
+</script>
+
 </body>
 </html>
