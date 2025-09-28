@@ -1,0 +1,418 @@
+•  eneficiaries → the master table.
+•  beneficiary_details → the child table, automatically synced by triggers.
+-- Drop old tables if exist
+DROP TABLE IF EXISTS beneficiary_details;
+DROP TABLE IF EXISTS beneficiaries;
+
+-- Master table
+CREATE TABLE beneficiaries (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    full_name VARCHAR(255) NOT NULL,
+    campus VARCHAR(100) NOT NULL,
+    amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    entry_date DATE NOT NULL
+);
+
+-- Details table
+CREATE TABLE beneficiary_details (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    beneficiary_id INT NOT NULL,
+    last_name VARCHAR(100),
+    first_name VARCHAR(100),
+    middle_name VARCHAR(100),
+    birth_date DATE,
+    sex ENUM('Male','Female') DEFAULT NULL,
+    course VARCHAR(100),
+    program VARCHAR(100),
+    campus VARCHAR(100),
+    amount DECIMAL(10,2),
+    entry_date DATE,
+    image_file LONGBLOB,
+    FOREIGN KEY (beneficiary_id) REFERENCES beneficiaries(id) ON DELETE CASCADE
+);
+
+
+
+SQL: Triggers for Sync (One-way from beneficiaries → beneficiary_details)
+-- Auto insert into beneficiary_details when new beneficiary is created
+DELIMITER $$
+CREATE TRIGGER after_beneficiaries_insert
+AFTER INSERT ON beneficiaries
+FOR EACH ROW
+BEGIN
+  INSERT INTO beneficiary_details
+    (beneficiary_id, campus, amount, entry_date)
+  VALUES
+    (NEW.id, NEW.campus, NEW.amount, NEW.entry_date);
+END$$
+DELIMITER ;
+
+-- Auto update beneficiary_details when beneficiaries is updated
+DELIMITER $$
+CREATE TRIGGER after_beneficiaries_update
+AFTER UPDATE ON beneficiaries
+FOR EACH ROW
+BEGIN
+  UPDATE beneficiary_details
+  SET 
+    campus = NEW.campus,
+    amount = NEW.amount,
+    entry_date = NEW.entry_date
+  WHERE beneficiary_id = NEW.id;
+END$$
+DELIMITER ;
+
+
+
+DROP TRIGGER IF EXISTS after_beneficiaries_insert;
+
+
+
+
+
+--------------code---------------
+<?php
+include "db.php";
+
+// Utility: handle image uploads as base64
+function handleImageBase64($inputName) {
+    if (isset($_FILES[$inputName]) && $_FILES[$inputName]['error'] === UPLOAD_ERR_OK) {
+        $data = file_get_contents($_FILES[$inputName]['tmp_name']);
+        return base64_encode($data);
+    }
+    return null;
+}
+
+$edit = false;
+$editData = null;
+
+// Handle ADD from beneficiaries table (insert only, no update)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['addToDetails'])) {
+    $id = intval($_POST['id']);
+    $check = $conn->query("SELECT 1 FROM beneficiary_details WHERE beneficiary_id = $id LIMIT 1");
+    if ($check && $check->num_rows > 0) {
+        echo "<script>alert('Already exists in beneficiary_details');</script>";
+    } else {
+        $row = $conn->query("SELECT * FROM beneficiaries WHERE id = $id")->fetch_assoc();
+        if ($row) {
+            $parts = explode(' ', trim($row['full_name']));
+            $last  = $parts[0] ?? '';
+            $first = $parts[1] ?? '';
+            $mid   = $parts[2] ?? '';
+
+            $entry_date = !empty($row['entry_date']) ? date("Y-m-d", strtotime($row['entry_date'])) : date("Y-m-d");
+
+            // FIXED: Correct number of placeholders & binding types
+            $stmt = $conn->prepare("
+                INSERT INTO beneficiary_details
+                (beneficiary_id, last_name, first_name, middle_name, birth_date, sex, course, program, campus, amount, entry_date, image_file)
+                VALUES (?, ?, ?, ?, '', '', '', '', ?, ?, ?, NULL)
+            ");
+
+            $stmt->bind_param(
+                "isssdss",
+                $id,
+                $last,
+                $first,
+                $mid,
+                $row['campus'],
+                $row['amount'],
+                $entry_date
+            );
+
+            if (!$stmt->execute()) {
+                die("Insert Error: " . $stmt->error);
+            }
+
+            $stmt->close();   // ✅ only after execute
+
+            if (!$stmt->execute()) {
+                die("Insert Error: " . $stmt->error);
+            }
+            $stmt->close();
+            echo "<script>alert('Added to beneficiary_details successfully');</script>";
+        }
+    }
+}
+
+// Handle EDIT (from beneficiary_details table)
+if (isset($_GET['edit'])) {
+    $edit = true;
+    $eid = intval($_GET['edit']);
+    $sql = "
+        SELECT b.id, b.full_name, b.campus, b.amount, b.entry_date,
+               bd.last_name, bd.first_name, bd.middle_name,
+               bd.birth_date, bd.sex, bd.course, bd.program, bd.image_file
+        FROM beneficiaries b
+        LEFT JOIN beneficiary_details bd ON b.id = bd.beneficiary_id
+        WHERE b.id = ?
+        LIMIT 1
+    ";
+    $stmt = $conn->prepare($sql);
+    $stmt->bind_param("i", $eid);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    $editData = $res->fetch_assoc();
+    $stmt->close();
+}
+
+// Handle UPDATE (from modal)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
+    $id = intval($_POST['id'] ?? 0);
+
+    $res = $conn->query("SELECT * FROM beneficiary_details WHERE beneficiary_id = $id LIMIT 1");
+    $old = $res ? $res->fetch_assoc() : [];
+
+    $last_name   = $_POST['last_name']   ?? $old['last_name'] ?? '';
+    $first_name  = $_POST['first_name']  ?? $old['first_name'] ?? '';
+    $middle_name = $_POST['middle_name'] ?? $old['middle_name'] ?? '';
+    $birth_date  = !empty($_POST['birth_date']) ? date("Y-m-d", strtotime($_POST['birth_date'])) : ($old['birth_date'] ?? null);
+    $sex         = $_POST['sex']         ?? $old['sex'] ?? '';
+    $course      = $_POST['course']      ?? $old['course'] ?? '';
+    $program     = $_POST['program']     ?? $old['program'] ?? '';
+    $campus      = $_POST['campus']      ?? $old['campus'] ?? '';
+    $amount      = $_POST['amount']      ?? $old['amount'] ?? 0;
+    $date        = !empty($_POST['date']) ? date("Y-m-d", strtotime($_POST['date'])) : ($old['entry_date'] ?? date("Y-m-d"));
+
+    $newImage = handleImageBase64('image_file');
+    if ($newImage === null) $newImage = $old['image_file'] ?? null;
+
+    $full_name = trim("$last_name $first_name $middle_name");
+
+    // Update beneficiaries
+    $stmt = $conn->prepare("
+        UPDATE beneficiaries 
+        SET full_name = ?, campus = ?, amount = ?, entry_date = ?
+        WHERE id = ?
+    ");
+    $stmt->bind_param("ssdsi", $full_name, $campus, $amount, $date, $id);
+    if (!$stmt->execute()) {
+        die("Update Beneficiaries Error: " . $stmt->error);
+    }
+    $stmt->close();
+
+    // Update beneficiary_details
+    $stmt2 = $conn->prepare("
+        UPDATE beneficiary_details
+        SET last_name=?, first_name=?, middle_name=?, birth_date=?, sex=?, course=?, program=?, campus=?, amount=?, entry_date=?, image_file=?
+        WHERE beneficiary_id=?
+    ");
+    // FIXED: Correct parameter types (12 params total)
+    $stmt2->bind_param(
+        "ssssssssdssi",
+        $last_name, $first_name, $middle_name, $birth_date, $sex,
+        $course, $program, $campus, $amount, $date, $newImage, $id
+    );
+    if (!$stmt2->execute()) {
+        die("Update Details Error: " . $stmt2->error);
+    }
+    $stmt2->close();
+
+    echo json_encode(["status"=>"success","data"=>[
+        "id"=>$id,"last_name"=>$last_name,"first_name"=>$first_name,"middle_name"=>$middle_name,
+        "birth_date"=>$birth_date,"sex"=>$sex,"course"=>$course,"program"=>$program,"campus"=>$campus,
+        "amount"=>$amount,"entry_date"=>$date,"image_file"=>$newImage
+    ]]);
+    exit;
+}
+?>
+
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Beneficiaries Management</title>
+    <style>
+        *:not(h2) { font-size: 18px; }
+        body { font-family: Arial, sans-serif; margin: 0 auto; max-width: 900px; padding: 20px; }
+        input, select { padding: 6px; margin-top: 6px; width: 100%; box-sizing: border-box; }
+        label { font-weight: bold; margin-top: 10px; display: block; }
+        button { padding: 8px 12px; margin-top: 10px; }
+        table { border-collapse: collapse; width: 100%; margin-top: 20px; }
+        th, td { border: 1px solid #111; padding: 8px; text-align: left; }
+        th { background-color: #4e63ffff; }
+        .modal { position: fixed; inset: 0; z-index: 999; background-color: rgba(0,0,0,0.4); display: none; align-items: center; justify-content: center; }
+        .modal.show { display: flex; }
+        .modal-content { background: #fff; border-radius: 10px; width: 70%; max-width: 800px; max-height: 90%; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+        .modal-body { flex: 1; overflow-y: auto; padding: 20px; }
+        .close { position: absolute; top: 10px; right: 20px; font-size: 28px; font-weight: bold; color: #aaa; cursor: pointer; }
+        .close:hover { color: #000; }
+        .profile-pic { text-align: center; margin-bottom: 15px; }
+        .profile-pic img { width: 120px; height: 120px; object-fit: cover; border-radius: 50%; border: 1px solid #111; }
+        .profile-name { text-align: center; font-size: 20px; font-weight: bold; margin-bottom: 20px; }
+        .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px 30px; }
+        .form-actions { text-align: center; margin-top: 20px; }
+    </style>
+</head>
+<body>
+
+<!-- Modal -->
+<div id="editModal" class="modal <?= $edit ? 'show' : '' ?>">
+    <div class="modal-content">
+        <span class="close" onclick="closeModal()">&times;</span>
+        <div class="modal-body">
+
+            <div class="profile-pic" id="profilePic">
+                <?php if (!empty($editData['image_file'])): ?>
+                    <img src="data:image/*;base64,<?= $editData['image_file'] ?>" alt="Profile Picture">
+                <?php else: ?>
+                    <img src="https://via.placeholder.com/120" alt="No Image">
+                <?php endif; ?>
+            </div>
+
+            <div class="profile-name" id="profileName">
+                <?= htmlspecialchars(($editData['last_name'] ?? '') . ' ' . ($editData['first_name'] ?? '') . ' ' . ($editData['middle_name'] ?? '')) ?>
+            </div>
+
+            <form id="editForm" enctype="multipart/form-data" onsubmit="return false;">
+                <input type="hidden" name="id" value="<?= htmlspecialchars($editData['id'] ?? '') ?>">
+                <input type="hidden" name="ajax" value="1">
+
+                <div class="form-grid">
+                    <div><label>Last Name</label><input type="text" name="last_name" required value="<?= htmlspecialchars($editData['last_name'] ?? '') ?>"></div>
+                    <div><label>First Name</label><input type="text" name="first_name" required value="<?= htmlspecialchars($editData['first_name'] ?? '') ?>"></div>
+                    <div><label>Middle Name</label><input type="text" name="middle_name" value="<?= htmlspecialchars($editData['middle_name'] ?? '') ?>"></div>
+                    <div><label>Birth Date</label>
+                        <input type="date" name="birth_date" value="<?= !empty($editData['birth_date']) ? date('Y-m-d', strtotime($editData['birth_date'])) : '' ?>">
+                    </div>
+                    <div>
+                        <label>Sex</label>
+                        <select name="sex" required>
+                            <?php foreach (['Male','Female','Other'] as $s): ?>
+                                <option value="<?= $s ?>" <?= (isset($editData['sex']) && $editData['sex'] === $s) ? 'selected' : '' ?>><?= $s ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div><label>Course</label><input type="text" name="course" value="<?= htmlspecialchars($editData['course'] ?? '') ?>"></div>
+                    <div>
+                        <label>Program</label>
+                        <select name="program" required>
+                            <?php foreach (['SCHLR SMART','SCHLR TDP'] as $p): ?>
+                                <option value="<?= $p ?>" <?= (isset($editData['program']) && $editData['program'] === $p) ? 'selected' : '' ?>><?= $p ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div>
+                        <label>Campus</label>
+                        <select name="campus" required>
+                            <?php foreach (['ESSU Borongan','ESSU Maydolong','ESSU Arteche','ESSU Can-avid'] as $c): ?>
+                                <option value="<?= $c ?>" <?= (isset($editData['campus']) && $editData['campus'] === $c) ? 'selected' : '' ?>><?= $c ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div><label>Amount</label><input type="number" step="0.01" name="amount" value="<?= htmlspecialchars($editData['amount'] ?? '') ?>"></div>
+                    <div><label>Date</label>
+                        <input type="date" name="date" value="<?= !empty($editData['entry_date']) ? date('Y-m-d', strtotime($editData['entry_date'])) : '' ?>">
+                    </div>
+                </div>
+
+                <div style="margin-top:20px;">
+                    <label>Upload New Image (optional)</label>
+                    <input type="file" name="image_file" accept="image/*">
+                </div>
+
+                <div class="form-actions">
+                    <button type="submit" name="update">Update</button>
+                    <button type="button" onclick="closeModal()">Cancel</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<h2>All Beneficiaries</h2>
+<table>
+    <tr><th>ID</th><th>Full Name</th><th>Campus</th><th>Amount</th><th>Date</th><th>Actions</th></tr>
+    <?php
+    $res = $conn->query("SELECT * FROM beneficiaries");
+    while ($row = $res->fetch_assoc()):
+    ?>
+    <tr>
+        <td><?= htmlspecialchars($row['id']) ?></td>
+        <td><?= htmlspecialchars($row['full_name']) ?></td>
+        <td><?= htmlspecialchars($row['campus']) ?></td>
+        <td><?= htmlspecialchars($row['amount']) ?></td>
+        <td><?= !empty($row['entry_date']) ? date("Y-m-d", strtotime($row['entry_date'])) : '' ?></td>
+        <td>
+            <form method="post" style="display:inline;">
+                <input type="hidden" name="id" value="<?= $row['id'] ?>">
+                <button type="submit" name="addToDetails">Add Scholar</button>
+            </form>
+        </td>
+    </tr>
+    <?php endwhile; ?>
+</table>
+
+<h2>Beneficiary Details</h2>
+<table>
+    <tr>
+        <th>ID</th><th>Last Name</th><th>First Name</th><th>Middle Name</th>
+        <th>Birth Date</th><th>Sex</th><th>Course</th><th>Program</th>
+        <th>Campus</th><th>Amount</th><th>Date</th><th>Image</th><th>Actions</th>
+    </tr>
+    <?php
+    $res2 = $conn->query("SELECT * FROM beneficiary_details");
+    $counter = 1;
+    while ($row = $res2->fetch_assoc()):
+    ?>
+    <tr>
+        <td><?= $counter++ ?></td>
+        <td><?= htmlspecialchars($row['last_name']) ?></td>
+        <td><?= htmlspecialchars($row['first_name']) ?></td>
+        <td><?= htmlspecialchars($row['middle_name']) ?></td>
+        <td><?= !empty($row['birth_date']) ? date("Y-m-d", strtotime($row['birth_date'])) : '' ?></td>
+        <td><?= htmlspecialchars($row['sex']) ?></td>
+        <td><?= htmlspecialchars($row['course']) ?></td>
+        <td><?= htmlspecialchars($row['program']) ?></td>
+        <td><?= htmlspecialchars($row['campus']) ?></td>
+        <td><?= htmlspecialchars($row['amount']) ?></td>
+        <td><?= !empty($row['entry_date']) ? date("Y-m-d", strtotime($row['entry_date'])) : '' ?></td>
+        <td>
+            <?php if (!empty($row['image_file'])): ?>
+                <img src="data:image/*;base64,<?= $row['image_file'] ?>" width="50" height="50" style="object-fit:cover;">
+            <?php else: ?>
+                <img src="https://via.placeholder.com/50" alt="No Image">
+            <?php endif; ?>
+        </td>
+        <td>
+            <form method="get" style="display:inline;">
+                <input type="hidden" name="edit" value="<?= $row['beneficiary_id'] ?>">
+                <button type="submit">Update</button>
+            </form>
+        </td>
+    </tr>
+    <?php endwhile; ?>
+</table>
+
+<script>
+function openModal() { document.getElementById("editModal").classList.add("show"); }
+function closeModal() { document.getElementById("editModal").classList.remove("show"); }
+
+<?php if ($edit): ?>
+window.onload = () => {
+    openModal();
+    if (window.history.replaceState) {
+        const cleanUrl = window.location.protocol + "//" + window.location.host + window.location.pathname;
+        window.history.replaceState({}, document.title, cleanUrl);
+    }
+};
+<?php endif; ?>
+
+document.getElementById("editForm")?.addEventListener("submit", function(e) {
+    e.preventDefault();
+    let formData = new FormData(this);
+    fetch("", { method: "POST", body: formData })
+    .then(res => res.json())
+    .then(res => {
+        if (res.status === "success") {
+            closeModal();
+            alert("Record updated successfully!");
+            location.reload();
+        } else {
+            alert("Update failed: " + JSON.stringify(res));
+        }
+    })
+    .catch(err => alert("Error: " + err));
+});
+</script>
+</body>
+</html>
